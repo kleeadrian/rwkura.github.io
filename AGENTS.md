@@ -28,6 +28,8 @@ bundle exec jekyll serve --livereload
 - `Gemfile.lock` is gitignored; do not force-commit it.
 - Verify changes with `JEKYLL_ENV=production bundle exec jekyll build` and inspect generated HTML in `_site/`.
 - Dart Sass deprecation warnings from `_sass/minimal-mistakes/` are expected upstream theme noise and do not fail the build.
+- To test `/shop/` locally, run `python3 dev/mock_merch_endpoint.py` (stdlib-only mock of the Apps Script order endpoint on port 8787) and `bundle exec jekyll serve --config _config.yml,_config.dev.yml`. See `dev/README.md`. `dev/` and `_config.dev.yml` are excluded from the build; never set `merch_endpoint_override` in `_config.yml`.
+- If the Apps Script validation, prices or sizes change, update `BUILTIN_PRODUCTS` / `validate_order` in `dev/mock_merch_endpoint.py` and run `python3 dev/check_mock_parity.py`.
 
 ## Repository Layout
 
