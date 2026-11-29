@@ -44,12 +44,26 @@ class ValidateOrderTests(unittest.TestCase):
         })
 
     def test_honeypot(self):
-        self.check_error(good_order(website="http://spam"), "rejected")
+        self.check_error(good_order(website="http://spam"), "could not be submitted")
+
+    def test_honeypot_checked_before_closed_round(self):
+        with self.assertRaises(mock.OrderError) as ctx:
+            mock.validate_order(good_order(website="x"), self.products, closed_error="closed")
+        self.assertIn("could not be submitted", str(ctx.exception))
+        with self.assertRaises(mock.OrderError) as ctx:
+            mock.validate_order(good_order(), self.products, closed_error="Pre-orders are closed")
+        self.assertIn("closed", str(ctx.exception))
 
     def test_required_fields(self):
-        self.check_error(good_order(name="  "), "Name")
+        self.check_error(good_order(name="  "), "name")
+        self.check_error(good_order(name="x" * 101), "name")
         self.check_error(good_order(email="not-an-email"), "email")
-        self.check_error(good_order(phone=""), "Phone")
+        self.check_error(good_order(email="a@b.c"), "email")
+        self.check_error(good_order(phone=""), "phone")
+        self.check_error(good_order(phone="1234567"), "phone")
+        self.check_error(good_order(phone="0400 000 00x"), "phone")
+        self.check_error(good_order(phone="1" * 16), "phone")
+        mock.validate_order(good_order(phone="+61 (2) 9000-0000"), self.products)
 
     def test_pay_method(self):
         self.check_error(good_order(payMethod="cash"), "payment method")
@@ -57,15 +71,17 @@ class ValidateOrderTests(unittest.TestCase):
 
     def test_items(self):
         self.check_error(good_order(items=[]), "empty")
-        self.check_error(good_order(items=[{"sku": "mug", "size": "M", "qty": 1}]), "Unknown product")
+        self.check_error(good_order(items=[{"sku": "mug", "size": "M", "qty": 1}]), "no longer available")
+        self.check_error(good_order(items=[{"sku": "hat", "size": "One size", "qty": 1}] * 21), "too many lines")
+        mock.validate_order(good_order(items=[{"sku": " hat ", "size": " One size ", "qty": 1}]), self.products)
         self.check_error(good_order(items=[{"sku": "hat", "size": "M", "qty": 1}]), "size")
         self.check_error(good_order(items=[{"sku": "singlet", "size": "m", "qty": 1}]), "size")
 
     def test_qty_bounds_and_type(self):
-        for qty in (0, 11, -1, 1.5, "2", True, None):
+        for qty in (0, 11, -1, 1.5, "1.5", "", "abc", True, None):
             with self.subTest(qty=qty):
                 self.check_error(good_order(items=[{"sku": "shirt", "size": "S", "qty": qty}]), "Quantity")
-        for qty in (1, 10):
+        for qty in (1, 10, "2", " 3 "):
             mock.validate_order(good_order(items=[{"sku": "shirt", "size": "S", "qty": qty}]), self.products)
 
     def test_duplicate_lines_merged(self):
@@ -77,7 +93,7 @@ class ValidateOrderTests(unittest.TestCase):
 
     def test_merged_qty_over_limit(self):
         self.check_error(good_order(items=[{"sku": "shirt", "size": "S", "qty": 6},
-                                           {"sku": "shirt", "size": "S", "qty": 5}]), "at most 10")
+                                           {"sku": "shirt", "size": "S", "qty": 5}]), "(S) must be between 1 and 10")
 
 
 class MerchFileParsingTests(unittest.TestCase):
@@ -154,11 +170,13 @@ class ServerTests(unittest.TestCase):
     def test_closed_flag_and_closes_date(self):
         self.request("GET", "/__mock/set?closed=1")
         _, data = self.post(good_order())
-        self.assertEqual(data["ok"], False)
-        self.assertIn("closed", data["error"])
+        self.assertEqual(data, {"ok": False, "error": "Pre-orders are closed at the moment."})
         self.request("GET", "/__mock/set?closed=0&closes=2000-01-01")
         _, data = self.post(good_order())
-        self.assertIn("closed", data["error"])
+        self.assertEqual(data["error"], "Pre-orders for Summer 2027 closed on Saturday 1 January 2000.")
+        self.request("GET", "/__mock/set?closes=" + mock.sydney_today().isoformat())
+        _, data = self.post(good_order())
+        self.assertTrue(data["ok"], "the close date itself is still open")
         self.request("GET", "/__mock/set?closes=2999-01-01")
         _, data = self.post(good_order())
         self.assertTrue(data["ok"])
@@ -181,10 +199,16 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(resp.status, 400)
 
     def test_rate_limit(self):
-        self.request("GET", "/__mock/set?rateLimit=60")
-        self.assertTrue(self.post(good_order())[1]["ok"])
+        self.request("GET", "/__mock/set?rateLimit=1")
+        for _ in range(3):
+            self.assertTrue(self.post(good_order())[1]["ok"])
         _, data = self.post(good_order(email="RUNNER@example.org"))
         self.assertIn("Too many", data["error"])
+        self.assertTrue(self.post(good_order(email="other@example.org"))[1]["ok"])
+
+    def test_oversize_body(self):
+        resp, data = self.post(good_order(name="x" * 20000))
+        self.assertEqual(data, {"ok": False, "error": "Your order is too large."})
 
     def test_orders_listing(self):
         self.post(good_order())

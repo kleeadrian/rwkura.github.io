@@ -36,9 +36,14 @@ DEFAULT_CLOSES = dt.date(2027, 1, 20)
 
 PAY_METHODS = ("transfer", "in_person")
 QTY_MIN, QTY_MAX = 1, 10
-MAX_LINES = 50
-MAX_BODY_BYTES = 20_000
-EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+# Limits and patterns copied from apps-script/Code.gs so the mock rejects what production rejects.
+MAX_LINES = 20
+MAX_BODY_BYTES = 10_000
+EMAIL_RE = re.compile(r'^[^\s@<>()[\]\\,;:"]+@[^\s@<>()[\]\\,;:"]+\.[^\s@<>()[\]\\,;:"]{2,}$')
+PHONE_RE = re.compile(r"^[0-9+()\s.-]+$")
+CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+RATE_LIMIT_MAX = 3
+RATE_LIMIT_WINDOW = 600
 ERROR_MODES = ("none", "server", "http500", "badjson", "drop")
 
 
@@ -154,33 +159,51 @@ def catalogue_mismatches(site, server):
 # Order validation (mirrors the server rules in the design)
 # --------------------------------------------------------------------------
 
-def _require_text(body, field, label, max_len):
-    value = body.get(field)
-    if not isinstance(value, str) or not value.strip():
-        raise OrderError(f"{label} is required.")
-    value = value.strip()
-    if len(value) > max_len:
-        raise OrderError(f"{label} is too long.")
-    return value
+def _parse_qty(value):
+    # Same rule as parseQty in apps-script/Code.gs: an integer, or a string of up to 3 digits.
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str) and re.fullmatch(r"\s*\d{1,3}\s*", value):
+        return int(value)
+    return None
 
 
-def validate_order(body, products):
+def validate_order(body, products, closed_error=None):
     """Validate a parsed request body. Returns (clean_order, total) or raises OrderError.
 
-    Any client-sent prices are ignored; the total is recomputed from `products`.
-    Sizes match exactly (case-sensitive). Duplicate sku+size lines are merged
-    and the merged quantity must still be within QTY_MIN..QTY_MAX.
+    Mirrors validateOrder in apps-script/Code.gs: honeypot, then the round,
+    then fields and items, in that order. Any client-sent prices are ignored;
+    the total is recomputed from `products`. Sizes match exactly
+    (case-sensitive, surrounding spaces trimmed). Duplicate sku+size lines are
+    merged and the merged quantity must still be within QTY_MIN..QTY_MAX.
     """
     if not isinstance(body, dict):
         raise OrderError("Invalid request.")
-    if str(body.get("website") or "").strip():
-        raise OrderError("Order rejected.")
+    honeypot = body.get("website")
+    if honeypot is not None and str(honeypot).strip():
+        raise OrderError("Your order could not be submitted.")
+    if closed_error:
+        raise OrderError(closed_error)
 
-    name = _require_text(body, "name", "Name", 100)
-    email = _require_text(body, "email", "Email", 200)
-    if not EMAIL_RE.match(email):
+    name = body.get("name")
+    name = re.sub(r"\s+", " ", name).strip() if isinstance(name, str) else ""
+    if not name or len(name) > 100 or CONTROL_RE.search(name):
+        raise OrderError("Please enter your name.")
+
+    email = body.get("email")
+    email = email.strip() if isinstance(email, str) else ""
+    if not email or len(email) > 254 or not EMAIL_RE.match(email):
         raise OrderError("Please enter a valid email address.")
-    phone = _require_text(body, "phone", "Phone", 40)
+
+    phone = body.get("phone")
+    phone = phone.strip() if isinstance(phone, str) else ""
+    digits = len(re.sub(r"\D", "", phone))
+    if not phone or len(phone) > 30 or not PHONE_RE.match(phone) or not 8 <= digits <= 15:
+        raise OrderError("Please enter a valid phone number.")
 
     pay = body.get("payMethod")
     if pay not in PAY_METHODS:
@@ -190,36 +213,36 @@ def validate_order(body, products):
     if not isinstance(items, list) or not items:
         raise OrderError("Your cart is empty.")
     if len(items) > MAX_LINES:
-        raise OrderError("Too many items in one order.")
+        raise OrderError("Your order has too many lines.")
 
     merged = {}
     for item in items:
         if not isinstance(item, dict):
-            raise OrderError("Invalid item.")
-        sku, size, qty = item.get("sku"), item.get("size"), item.get("qty")
-        product = products.get(sku) if isinstance(sku, str) else None
+            raise OrderError("Invalid item in your cart.")
+        sku = item.get("sku").strip() if isinstance(item.get("sku"), str) else ""
+        product = products.get(sku)
         if product is None:
-            raise OrderError(f"Unknown product: {sku}.")
+            raise OrderError("An item in your cart is no longer available. Please refresh the page and try again.")
+        title = product["title"]
+        size = item.get("size").strip() if isinstance(item.get("size"), str) else ""
         if size not in product["sizes"]:
-            raise OrderError(f"{product['title']} is not available in size {size}.")
-        if isinstance(qty, bool) or not isinstance(qty, int) or not QTY_MIN <= qty <= QTY_MAX:
-            raise OrderError(f"Quantity for {product['title']} must be a whole number from {QTY_MIN} to {QTY_MAX}.")
+            raise OrderError(f"Please choose a valid size for {title}.")
+        qty = _parse_qty(item.get("qty"))
+        if qty is None or not QTY_MIN <= qty <= QTY_MAX:
+            raise OrderError(f"Quantity for {title} must be between {QTY_MIN} and {QTY_MAX}.")
         key = (sku, size)
         if key in merged:
             merged[key]["qty"] += qty
+            if merged[key]["qty"] > QTY_MAX:
+                raise OrderError(f"Quantity for {title} ({size}) must be between {QTY_MIN} and {QTY_MAX}.")
         else:
             merged[key] = {"sku": sku, "size": size, "qty": qty, "unitPrice": product["price"]}
 
-    clean, total = list(merged.values()), 0
-    for line in clean:
-        if line["qty"] > QTY_MAX:
-            title = products[line["sku"]]["title"]
-            raise OrderError(f"You can order at most {QTY_MAX} of {title} in size {line['size']}.")
-        total += line["unitPrice"] * line["qty"]
-
+    clean = list(merged.values())
+    cents = sum(round(line["unitPrice"] * 100) * line["qty"] for line in clean)
+    total = cents // 100 if cents % 100 == 0 else cents / 100
     order = {"name": name, "email": email, "phone": phone, "payMethod": pay, "items": clean}
     return order, total
-
 
 def sydney_today():
     try:
@@ -235,7 +258,7 @@ def sydney_today():
 
 class MockState:
     def __init__(self, products, source, closed=False, closes=None, error="none",
-                 delay=0.0, rate_limit=0.0, start_id=1, strict_preflight=False, log_path=None):
+                 delay=0.0, rate_limit=False, start_id=1, strict_preflight=False, log_path=None):
         self.products = products
         self.source = source
         self.closed = closed
@@ -247,13 +270,23 @@ class MockState:
         self.strict_preflight = strict_preflight
         self.log_path = log_path
         self.orders = []
-        self.last_by_email = {}
+        self.recent_by_email = {}
         self.lock = threading.Lock()
 
-    def is_closed(self):
+    def closed_error(self):
+        """The backend's closed-round message, or None while the round is open.
+
+        The close date is inclusive: orders are accepted all day on `closes`.
+        """
         if self.closed:
-            return True
-        return bool(self.closes and sydney_today() > self.closes)
+            return "Pre-orders are closed at the moment."
+        if self.closes and sydney_today() > self.closes:
+            when = f"{self.closes:%A} {self.closes.day} {self.closes:%B %Y}"
+            return f"Pre-orders for {DEFAULT_ROUND} closed on {when}."
+        return None
+
+    def is_closed(self):
+        return self.closed_error() is not None
 
     def public(self):
         return {
@@ -283,21 +316,22 @@ class MockState:
         if "closes" in params:
             self.closes = dt.date.fromisoformat(params["closes"]) if params["closes"] else None
         if "rateLimit" in params:
-            self.rate_limit = max(0.0, float(params["rateLimit"]))
+            self.rate_limit = params["rateLimit"].lower() in ("1", "true", "yes", "on")
         if params.get("reset") in ("1", "true"):
             self.orders.clear()
-            self.last_by_email.clear()
+            self.recent_by_email.clear()
 
     def place(self, order, total):
         with self.lock:
             now = time.monotonic()
-            key = order["email"].lower()
-            last = self.last_by_email.get(key)
-            if self.rate_limit and last is not None and now - last < self.rate_limit:
-                raise OrderError("Too many orders from this email. Please wait a minute and try again.")
+            key = order["email"].strip().lower()
+            recent = [t for t in self.recent_by_email.get(key, []) if now - t < RATE_LIMIT_WINDOW]
+            if self.rate_limit and len(recent) >= RATE_LIMIT_MAX:
+                raise OrderError("Too many orders from this email address. "
+                                 "Please wait a few minutes and try again.")
+            self.recent_by_email[key] = recent + [now]
             order_id = f"SHR-{self.next_id:04d}"
             self.next_id += 1
-            self.last_by_email[key] = now
             record = dict(order, orderId=order_id, total=total,
                           timestamp=dt.datetime.now().isoformat(timespec="seconds"), status="Unpaid")
             self.orders.append(record)
@@ -372,7 +406,8 @@ class Handler(BaseHTTPRequestHandler):
 
         length = int(self.headers.get("Content-Length") or 0)
         if length > MAX_BODY_BYTES:
-            self._send(413, {"ok": False, "error": "Request too large."})
+            self.close_connection = True
+            self._send(200, {"ok": False, "error": "Your order is too large."})
             return
         raw = self.rfile.read(length) if length else b""
 
@@ -406,12 +441,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"ok": False, "error": "Invalid request."})
             return
 
-        if state.is_closed():
-            self._send(200, {"ok": False, "error": "Pre-orders for this round are closed."})
-            return
-
         try:
-            order, total = validate_order(body, state.products)
+            order, total = validate_order(body, state.products, state.closed_error())
             order_id = state.place(order, total)
         except OrderError as exc:
             self._send(200, {"ok": False, "error": str(exc)})
@@ -450,8 +481,9 @@ def main(argv=None):
                    help="simulate failures: server={ok:false}, http500=HTTP 500 HTML, "
                         "badjson=200 non-JSON, drop=close the connection (network error)")
     p.add_argument("--delay", type=float, default=0.0, help="seconds to wait before answering each POST")
-    p.add_argument("--rate-limit", type=float, default=0.0, metavar="SECONDS",
-                   help="reject a second order from the same email within this many seconds")
+    p.add_argument("--rate-limit", action="store_true",
+                   help=f"like production, accept at most {RATE_LIMIT_MAX} orders per email "
+                        f"per {RATE_LIMIT_WINDOW // 60} minutes")
     p.add_argument("--start-id", type=int, default=1, help="first order number (default 1 -> SHR-0001)")
     p.add_argument("--strict-preflight", action="store_true",
                    help="answer OPTIONS with 405, like a server that cannot handle CORS preflights")
