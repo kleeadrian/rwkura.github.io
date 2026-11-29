@@ -11,7 +11,10 @@
   var MAX_QTY = 10;
   // Apps Script cold starts plus sending two emails can take a while.
   var REQUEST_TIMEOUT_MS = 45000;
-  var EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  // EMAIL_RE, CONTROL_RE and the name, email and phone limits below mirror validateOrder in
+  // apps-script/Code.gs, so anything that passes here is accepted by the server.
+  var EMAIL_RE = /^[^\s@<>()[\]\\,;:"]+@[^\s@<>()[\]\\,;:"]+\.[^\s@<>()[\]\\,;:"]{2,}$/;
+  var CONTROL_RE = /[\u0000-\u001f\u007f]/;
 
   var endpoint = (root.getAttribute("data-endpoint") || "").trim();
   var closesOn = (root.getAttribute("data-closes") || "").trim();
@@ -421,7 +424,12 @@
     {
       controls: function () { return [field("name")]; },
       check: function () {
-        return field("name").value.trim() ? "" : "Please enter your name.";
+        // The server collapses whitespace before checking, so tabs and newlines are allowed.
+        var v = field("name").value.replace(/\s+/g, " ").trim();
+        if (!v) return "Please enter your name.";
+        if (v.length > 100) return "Please shorten your name to 100 characters or fewer.";
+        if (CONTROL_RE.test(v)) return "Please remove any unusual characters from your name.";
+        return "";
       }
     },
     {
@@ -429,6 +437,7 @@
       check: function () {
         var v = field("email").value.trim();
         if (!v) return "Please enter your email address.";
+        if (v.length > 254) return "Please enter an email address of 254 characters or fewer.";
         if (!EMAIL_RE.test(v)) return "Please enter a valid email address, like name@example.com.";
         return "";
       }
@@ -438,7 +447,6 @@
       check: function () {
         var v = field("phone").value.trim();
         if (!v) return "Please enter your phone number.";
-        // Same rules as validateOrder in apps-script/Code.gs, so the server never rejects what passes here.
         var digits = v.replace(/\D/g, "").length;
         if (v.length > 30 || !/^[0-9+()\s.-]+$/.test(v) || digits < 8 || digits > 15) {
           return "Please enter a valid phone number (8 to 15 digits).";
