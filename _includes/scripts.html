@@ -8,6 +8,10 @@
   <script src="{{ '/assets/js/strava-lazy.js' | relative_url }}?v={{ site.time | date: '%s' }}" defer></script>
 {% endif %}
 
+{% if content contains 'data-shop-root' %}
+  <script src="{{ '/assets/js/shop.js' | relative_url }}?v={{ site.time | date: '%s' }}" defer></script>
+{% endif %}
+
 {% if site.search == true or page.layout == "search" %}
   {%- assign search_provider = site.search_provider | default: "lunr" -%}
   {%- case search_provider -%}
