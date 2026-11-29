@@ -217,11 +217,15 @@
     qty.addEventListener("change", function () {
       var next = clampQty(qty.value);
       qty.value = String(next);
+      var changed = next !== line.qty;
       line.qty = next;
       price.textContent = formatMoney(p.price * next);
       save();
       updateSummary();
       clearCartError();
+      if (changed) {
+        announce(label + ": quantity " + next + ". Total " + formatMoney(cartTotal()) + ".");
+      }
     });
 
     remove.addEventListener("click", function () {
@@ -434,8 +438,10 @@
       check: function () {
         var v = field("phone").value.trim();
         if (!v) return "Please enter your phone number.";
-        if (!/^[0-9+()\-.\s]+$/.test(v) || v.replace(/\D/g, "").length < 8) {
-          return "Please enter a valid phone number.";
+        // Same rules as validateOrder in apps-script/Code.gs, so the server never rejects what passes here.
+        var digits = v.replace(/\D/g, "").length;
+        if (v.length > 30 || !/^[0-9+()\s.-]+$/.test(v) || digits < 8 || digits > 15) {
+          return "Please enter a valid phone number (8 to 15 digits).";
         }
         return "";
       }
@@ -466,6 +472,14 @@
     statusEl.textContent = message || "";
   }
 
+  var fieldErrorShown = false;
+  function clearFieldErrorIfFixed() {
+    if (fieldErrorShown && form && !form.querySelector('[aria-invalid="true"]')) {
+      fieldErrorShown = false;
+      setStatus("", "");
+    }
+  }
+
   var cartErrorShown = false;
   function clearCartError() {
     if (cartErrorShown && cart.length) {
@@ -481,10 +495,13 @@
       if (bad && !firstInvalid) firstInvalid = bad;
     });
     if (firstInvalid) {
+      fieldErrorShown = true;
+      cartErrorShown = false;
       setStatus("error", "Please fix the highlighted fields.");
       firstInvalid.focus();
       return false;
     }
+    fieldErrorShown = false;
     if (!cart.length) {
       cartErrorShown = true;
       setStatus("error", "Your cart is empty. Add at least one item before ordering.");
@@ -530,7 +547,7 @@
       return res.text().then(function (text) {
         var data = null;
         try { data = JSON.parse(text); } catch (e) { data = null; }
-        return { status: res.status, data: data };
+        return { status: res.status, ok: res.ok, data: data };
       });
     }).then(function (result) {
       if (timer) window.clearTimeout(timer);
@@ -570,7 +587,10 @@
         c.addEventListener(evt, function () {
           // Only re-check fields already flagged, so errors don't appear while typing.
           var flagged = v.controls().some(function (x) { return x && x.getAttribute("aria-invalid") === "true"; });
-          if (flagged) runValidator(v);
+          if (flagged) {
+            runValidator(v);
+            clearFieldErrorIfFixed();
+          }
         });
       });
     });
@@ -610,6 +630,8 @@
           onSuccess(data);
         } else if (data && data.ok === false && data.error) {
           onError(String(data.error));
+        } else if (result.ok) {
+          onError("We got an unexpected reply from the order system. If you received an order email, your order went through. Otherwise, please try again; your cart has been kept.");
         } else {
           onError("Something went wrong placing your order (error " + result.status + "). Your cart has been kept, please try again.");
         }
