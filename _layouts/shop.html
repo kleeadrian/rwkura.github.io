@@ -1,0 +1,128 @@
+---
+layout: archive
+---
+{%- assign merch = site.data.merch -%}
+{%- assign closes_ymd = merch.closes | date: "%Y-%m-%d" -%}
+{%- assign build_ymd = site.time | date: "%Y-%m-%d" -%}
+{%- assign closes_label = merch.closes | date: "%A %-d %B %Y" -%}
+{%- assign shop_open = false -%}
+{%- if merch.open == true and build_ymd <= closes_ymd -%}
+  {%- assign shop_open = true -%}
+{%- endif -%}
+
+<p class="shr-page-subtitle">Official Sydney Harbour Runners gear, made to order. Pre-order during a round, pay before it closes, and collect your kit at a Tuesday run.</p>
+
+<div class="shr-shop{% unless shop_open %} shr-shop--closed{% endunless %}" data-shop-root
+     data-endpoint="{{ site.merch_endpoint_override | default: site.data.merch.endpoint }}"
+     data-open="{% if merch.open == true %}true{% else %}false{% endif %}"
+     data-closes="{{ closes_ymd }}"
+     data-round="{{ merch.round | escape }}">
+
+  {% if shop_open %}
+    <div class="shr-shop__round">
+      <p class="shr-shop__round-name"><span class="shr-dot shr-dot--green" aria-hidden="true"></span>{{ merch.round }} pre-orders are open</p>
+      <p class="shr-shop__round-meta">Order and pay by <strong>{{ closes_label }}</strong>. Orders not paid by then won&rsquo;t be included in the supplier order.</p>
+    </div>
+  {% else %}
+    <div class="shr-shop__closed">
+      <p class="shr-shop__closed-title"><span class="shr-dot shr-dot--red" aria-hidden="true"></span>{{ merch.round }} pre-orders are closed</p>
+      <p>We&rsquo;re not taking orders right now. Keep an eye on the club Facebook group for the next pre-order round.</p>
+    </div>
+  {% endif %}
+
+  {% if content != "" %}
+    <div class="shr-shop__intro">{{ content }}</div>
+  {% endif %}
+
+  <div class="shr-shop__layout">
+    <div class="shr-products">
+      {% assign products = site.merch | where_exp: "p", "p.hidden != true" | sort: "order" %}
+      {% for product in products %}
+        <article class="shr-product" data-shop-product data-sku="{{ product.sku }}" data-price="{{ product.price }}" data-title="{{ product.title | escape }}">
+          {% if product.header.image %}
+            <div class="shr-product__media">
+              <img src="{{ product.header.image | relative_url }}" alt="{{ product.title | escape }}"{% if product.header.image_width %} width="{{ product.header.image_width }}" height="{{ product.header.image_height }}"{% endif %}{% if forloop.index > 2 %} loading="lazy"{% endif %} decoding="async">
+            </div>
+          {% endif %}
+          <div class="shr-product__body">
+            <div class="shr-product__head">
+              <h2 class="shr-product__title">{{ product.title }}</h2>
+              <p class="shr-product__price">${{ product.price }}</p>
+            </div>
+            <div class="shr-product__desc">{{ product.content | markdownify }}</div>
+            {% if shop_open %}
+              <div class="shr-product__options">
+                <div class="shr-field">
+                  <label for="size-{{ product.sku }}">Size</label>
+                  <select id="size-{{ product.sku }}" data-shop-size>
+                    {% for size in product.sizes %}<option>{{ size }}</option>{% endfor %}
+                  </select>
+                </div>
+                <div class="shr-field shr-field--qty">
+                  <label for="qty-{{ product.sku }}">Quantity</label>
+                  <input id="qty-{{ product.sku }}" type="number" min="1" max="10" value="1" inputmode="numeric" data-shop-qty>
+                </div>
+              </div>
+              <button type="button" class="shr-button" data-shop-add>Add to cart</button>
+            {% else %}
+              <p class="shr-product__sizes">Sizes: {{ product.sizes | join: ", " }}</p>
+            {% endif %}
+          </div>
+        </article>
+      {% endfor %}
+    </div>
+
+    {% if shop_open %}
+      <div class="shr-shop__aside">
+        <section class="shr-cart" data-shop-cart aria-labelledby="cart-heading">
+          <h2 id="cart-heading">Your order</h2>
+          <div data-shop-cart-lines></div>
+          <p class="shr-cart__empty" data-shop-cart-empty>Your cart is empty.</p>
+          <p class="shr-cart__total">Total: <span data-shop-cart-total>$0</span></p>
+        </section>
+
+        <form class="shr-checkout" data-shop-checkout novalidate aria-labelledby="checkout-heading">
+          <h2 id="checkout-heading">Your details</h2>
+
+          <div class="shr-field">
+            <label for="shop-name">Name</label>
+            <input id="shop-name" name="name" type="text" autocomplete="name" required>
+            <p class="shr-field-error" id="shop-name-error"></p>
+          </div>
+
+          <div class="shr-field">
+            <label for="shop-email">Email</label>
+            <input id="shop-email" name="email" type="email" autocomplete="email" required>
+            <p class="shr-field-error" id="shop-email-error"></p>
+          </div>
+
+          <div class="shr-field">
+            <label for="shop-phone">Phone</label>
+            <input id="shop-phone" name="phone" type="tel" autocomplete="tel" required>
+            <p class="shr-field-error" id="shop-phone-error"></p>
+          </div>
+
+          <fieldset class="shr-field shr-checkout__pay" id="shop-payMethod">
+            <legend>Payment method</legend>
+            <label class="shr-choice" for="shop-payMethod-transfer">
+              <input id="shop-payMethod-transfer" type="radio" name="payMethod" value="transfer" required>
+              <span>Bank transfer / PayID</span>
+            </label>
+            <label class="shr-choice" for="shop-payMethod-in_person">
+              <input id="shop-payMethod-in_person" type="radio" name="payMethod" value="in_person" required>
+              <span>In person at a Tuesday run</span>
+            </label>
+            <p class="shr-field-error" id="shop-payMethod-error"></p>
+          </fieldset>
+
+          <p class="shr-checkout__note">Payment details are in your confirmation email. Use your order ID as the reference and pay by {{ closes_label }}.</p>
+
+          <div class="shr-hp" aria-hidden="true"><label>Website <input name="website" type="text" tabindex="-1" autocomplete="off"></label></div>
+
+          <button type="submit" class="shr-button" data-shop-submit>Order</button>
+          <div class="shr-checkout__status" data-shop-status role="status" aria-live="polite"></div>
+        </form>
+      </div>
+    {% endif %}
+  </div>
+</div>

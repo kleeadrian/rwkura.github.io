@@ -37,6 +37,8 @@ bundle exec jekyll serve --livereload
 - `_courses/*.md` — Route pages (`/courses/<slug>/`). GPX downloads live in `assets/gpx_files/`.
 - `_pacers/*.md` — Volunteer pacer profiles (`/pacers/<slug>/`).
 - `_friends/*.md` — Club partners & member discounts (`/friends/<slug>/`).
+- `_merch/*.md` — Merch products for `/shop/` (`output: false`; front matter `sku`, `price`, `sizes`, `order`, `header.image`). `sku` and size strings must match the Apps Script Products tab exactly.
+- `_data/merch.yml` — Merch pre-order round (`round`, `open`, `closes` as `YYYY-MM-DD`, `endpoint`). Never put payment details here; they live only in the Apps Script/Sheet config.
 - `_archive/` — Retired pacers/partners kept for reference (not published).
 - `assets/images/` — Photos and logos (prefer `.webp` for new assets).
 - `assets/docs/SHR-Waiver.pdf` — Participant waiver linked in the footer.
@@ -47,6 +49,7 @@ bundle exec jekyll serve --livereload
 - `_pages/courses.md` → `_layouts/courses.html` — Distance filter bar and course cards with Strava embeds and GPX download links.
 - `_pages/pacers.md` → `_layouts/pacers.html` — Pacer grid cards.
 - `_pages/friends.md` → `_layouts/friends.html` — Partner cards sorted by `order`.
+- `_pages/shop.md` → `_layouts/shop.html` — Merch shop: product cards, cart and checkout form (`data-shop-*` hooks are a contract with `assets/js/shop.js`; don't rename them). Renders a closed state when `open` is false or the build date is after `closes`.
 - `_layouts/single.html` — Detail page layout for individual courses, pacers, and friends (adds `← Back to <Collection>` and `page.distance`).
 
 ### Custom Includes, CSS & JS

@@ -326,6 +326,8 @@ collections:
   courses:
     output: true
     permalink: /:collection/:path/
+  merch:
+    output: false
 
 
 # Defaults

@@ -10,5 +10,7 @@ main:
     url: /pacers/
   - title: "Friends"
     url: /friends/
+  - title: "Shop"
+    url: /shop/
   - title: "FB"
     url: https://www.facebook.com/groups/sydneyharbourrunners/

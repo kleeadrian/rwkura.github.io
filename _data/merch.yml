@@ -1,0 +1,7 @@
+# Merch pre-order round settings for /shop/.
+# Payment details (BSB, account, PayID) live only in the Apps Script/Sheet
+# config, never here: this file is published with the site.
+round: "Summer 2027"
+open: true
+closes: "2027-01-20" # YYYY-MM-DD, last day to order and pay (inclusive)
+endpoint: "https://script.google.com/macros/s/XXXX/exec" # PLACEHOLDER: replace with the deployed Apps Script web app URL
