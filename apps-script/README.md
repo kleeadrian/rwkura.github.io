@@ -6,7 +6,7 @@ This folder holds the backend for the `/shop/` pre-order page. It is a Google Ap
 | --- | --- |
 | `Code.gs` | The whole backend: `doPost` (order endpoint), `setup()`, email templates |
 | `appsscript.json` | Optional project manifest (Sydney time zone, V8, web app settings) |
-| `tests/code.test.js` | Dependency-free tests with fake Apps Script services. Run `node --test apps-script/tests/` (Node 18+). Not needed in Google. |
+| `tests/code.test.js` | Dependency-free tests with fake Apps Script services. Run `node --test apps-script/tests/*.test.js` (Node 18+). Not needed in Google. |
 
 ## What it does
 

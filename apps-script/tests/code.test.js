@@ -1,4 +1,4 @@
-// Dependency-free tests for Code.gs. Run with: node --test apps-script/tests/
+// Dependency-free tests for Code.gs. Run with: node --test apps-script/tests/*.test.js
 // Code.gs is loaded into a VM context with small in-memory fakes of the
 // Apps Script services it uses.
 'use strict';
