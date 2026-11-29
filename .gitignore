@@ -24,6 +24,9 @@ codekit-config.json
 # macOS
 .DS_Store
 
+# Python (dev/ tools)
+__pycache__/
+
 # Jekyll generated files
 .jekyll-cache
 .jekyll-metadata

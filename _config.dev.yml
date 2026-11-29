@@ -1,0 +1,4 @@
+# Local development overrides. Never used by the production build.
+# bundle exec jekyll serve --config _config.yml,_config.dev.yml
+# Points the shop page at the mock endpoint in dev/ (see dev/README.md).
+merch_endpoint_override: "http://localhost:8787"

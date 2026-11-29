@@ -180,6 +180,8 @@ exclude:
   - assets/js/vendor
   - AGENTS.md
   - apps-script
+  - _config.dev.yml
+  - dev
   - Capfile
   - CHANGELOG
   - config
