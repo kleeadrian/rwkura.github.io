@@ -4,9 +4,9 @@ This folder holds the backend for the `/shop/` pre-order page. It is a Google Ap
 
 | File | Purpose |
 | --- | --- |
-| `Code.gs` | The whole backend: `doPost` (order endpoint), `setup()`, email templates |
+| `Code.gs` | The whole backend: `doPost` (order endpoint), `setup()`, email templates, `sendReminders`, `closeRound`, `installTriggers`, Summary formulas |
 | `appsscript.json` | Optional project manifest (Sydney time zone, V8, web app settings) |
-| `tests/code.test.js` | Dependency-free tests with fake Apps Script services. Run `node --test apps-script/tests/*.test.js` (Node 18+). Not needed in Google. |
+| `tests/` | Dependency-free tests (`code.test.js`, `automation.test.js`) with fake Apps Script services (`fakes.js`). Run `node --test apps-script/tests/*.test.js` (Node 18+). Not needed in Google. |
 
 ## What it does
 
@@ -21,6 +21,8 @@ The shop page POSTs each order as JSON (`Content-Type: text/plain;charset=utf-8`
 
 If sending email fails, the order is still saved and the error is written in its Notes cell so the club can follow up.
 
+Two daily triggers handle the end of a round: `sendReminders` emails unpaid members 2 days before the close date, and `closeRound` cancels orders that are still unpaid after it. The Summary tab totals paid quantities per sku and size for the supplier order. See sections 5 and 6 below.
+
 ## 1. Create the Sheet and the script
 
 1. Sign in to the **club Google account**. Emails are sent from the account that deploys the script.
@@ -34,7 +36,7 @@ If sending email fails, the order is still saved and the error is written in its
 
 1. In the editor, choose `setup` in the function dropdown and click **Run**.
 2. Approve the permissions prompt (Sheets and sending email as you). Google may warn that the app is unverified; choose **Advanced → Go to (project name)**. This is your own script.
-3. `setup()` creates the **Orders**, **Products**, **Config** and **Summary** tabs with headers, sets the spreadsheet time zone to Sydney, and seeds placeholder Products and Config rows. Running it again is safe: it never overwrites existing rows.
+3. `setup()` creates the **Orders**, **Products**, **Config** and **Summary** tabs with headers, sets the spreadsheet time zone to Sydney, seeds placeholder Products and Config rows, and builds the Summary formulas from Products. Running it again is safe: it never overwrites Orders, Products or Config rows (it only rebuilds the Summary rows).
 
 ## 3. Fill in Config and Products
 
@@ -83,6 +85,41 @@ If any setting is missing or `closes` is not a valid date, the shop rejects orde
    ```
    The URL is not a secret (anyone can see it in the page source), but only the Sheet owner can read the orders.
 
+## 5. Install the daily triggers
+
+Reminders and round closing run on their own once the triggers are installed.
+
+1. In the editor, choose `installTriggers` and click **Run** (approve the extra permission the first time).
+2. Check **Triggers** (alarm-clock icon): there should be exactly one `sendReminders` trigger (daily, around 9am) and one `closeRound` trigger (daily, around 1am), both on Sydney time.
+
+Running `installTriggers` again is safe: it deletes any existing `sendReminders`/`closeRound` triggers first, so you never end up with duplicates. Triggers belong to the account that installs them and send email from it, so install them from the club account.
+
+What the triggers do:
+
+- **`sendReminders`** (daily): from 2 days before `closes` until the close date, emails each `Unpaid` order of the current Config round a payment reminder (items, total, payment instructions, the unpaid rule) and writes `Reminder sent YYYY-MM-DD` in its Notes. An order with that note is never reminded again. Orders placed on the day the trigger runs are reminded the next day. If a run is missed or the mail quota runs out, the next day's run catches up, until the close date.
+- **`closeRound`** (daily): once the close date has passed (from the next day, Sydney time), sets every `Unpaid` order of the current round to `Cancelled`, adds `Cancelled unpaid YYYY-MM-DD` to Notes, emails the member a short cancellation notice, and sends the club one email listing the cancelled orders. Orders that are `Paid` (or later) or belong to another round are never touched. Running it again does nothing because no `Unpaid` orders remain. If the mail quota runs out, the remaining orders stay `Unpaid` until the next run.
+
+You can also run either function by hand from the editor; they only act inside the windows above.
+
+## 6. Summary tab (the supplier order)
+
+`setup()` builds the Summary tab from the Products tab: one row per sku and size, with a live formula in **Paid qty**. Cells F1:G4 show the current round (read from Config), the number of paid orders, the paid total and the number of unpaid orders.
+
+- "Paid" means status `Paid`, `Ordered` or `Collected`, so quantities don't drop when you mark orders as ordered or collected. `Unpaid` and `Cancelled` orders are never counted.
+- The formulas follow the `round` in Config, so changing the round switches the Summary to the new round with no edits.
+- After adding, removing or renaming products or sizes, run `setup()` (or `refreshSummary`) again to rebuild the rows.
+- The formulas read the Items JSON column, so don't edit Items JSON by hand. To change an order, cancel it and ask the member to order again.
+
+## Running a round end to end
+
+1. **Before opening:** set `round`, `closes` and `open` = `TRUE` in Config, and check Products (prices, sizes, `active`). In the site repo, set the same `round` and `closes` and `open: true` in `_data/merch.yml`, check that the `_merch` skus, sizes and prices match the Products tab, and push to `master`. Run `setup()` if products changed, and confirm that the triggers are installed.
+2. **While open:** orders arrive as `Unpaid` rows, and the club gets a copy of each. When a bank transfer arrives (matched by the `SHR-####` reference) or someone pays in person, change that order's Status to `Paid`. The Summary tab updates as you go.
+3. **2 days before close:** `sendReminders` emails everyone still `Unpaid`, then catches any new unpaid orders on the following days up to the close date.
+4. **Close date:** the shop accepts orders until the end of this day (Sydney time). The site also shows the shop as closed after this date. Mark any last payments as `Paid` before the next morning's `closeRound` run.
+5. **Day after close:** `closeRound` cancels the remaining `Unpaid` orders and emails those members, and the club gets the list. If a member proves they paid, set their order back to `Paid`; it is counted again in the Summary.
+6. **Order from the supplier:** use the Summary tab's Paid qty column. Then set those orders' Status to `Ordered`.
+7. **Collection:** when stock arrives, hand orders out at a Tuesday run and set each to `Collected`.
+8. **Between rounds:** set `open` to `FALSE` in Config and `open: false` in `_data/merch.yml`. For the next round, change `round` and `closes` in both places; old orders stay in the sheet under their own round name and are ignored by the automation and the Summary.
 ## Updating the script (redeploying)
 
 Saving `Code.gs` does **not** change what the live URL runs. After editing:
@@ -109,7 +146,7 @@ You should get `{"ok":true,"orderId":"SHR-0001","total":35}`, a new Orders row a
 
 ## Limits and notes
 
-- **Email quota:** a free Gmail account can send to about 100 recipients a day from Apps Script; Google Workspace accounts get more. Each order uses 2 (member + club copy).
+- **Email quota:** a free Gmail account can send to about 100 recipients a day from Apps Script; Google Workspace accounts get more. Each order uses 2 (member + club copy), each reminder or cancellation uses 1, and `closeRound` uses 1 more for the club list. Reminders and cancellations stop when the quota runs out and continue on the next daily run.
 - **Rate limit:** 3 orders per email address per 10 minutes, kept in the script cache.
 - **Concurrency:** the script lock means two orders submitted at the same moment always get different IDs. If the lock is busy for 30 seconds, the member sees "The shop is busy. Please try again in a moment."
 - **Timestamps** in Orders use the spreadsheet time zone (Sydney after `setup()`).

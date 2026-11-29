@@ -2,7 +2,8 @@
  * Sydney Harbour Runners merchandise pre-order backend.
  *
  * Bound to the club's order Google Sheet and deployed as a web app
- * (Execute as: me, Access: Anyone). See README.md in this folder.
+ * (Execute as: me, Access: Anyone). Daily triggers run sendReminders and
+ * closeRound. See README.md in this folder.
  *
  * The site POSTs `Content-Type: text/plain;charset=utf-8` with a JSON body:
  *   { name, email, phone, payMethod: "transfer"|"in_person",
@@ -506,6 +507,172 @@ function buildOrderRow(order, orderId, config, timestamp) {
 }
 
 // ---------------------------------------------------------------------------
+// Round automation helpers (pure)
+// ---------------------------------------------------------------------------
+
+var PAID_STATUSES = ['Paid', 'Ordered', 'Collected'];
+var REMINDER_DAYS_BEFORE_CLOSE = 2;
+var REMINDER_MARKER = 'Reminder sent';
+var CANCEL_MARKER = 'Cancelled unpaid';
+
+/** Whole days from `fromYmd` to `toYmd` (negative when `toYmd` is earlier). */
+function daysBetween(fromYmd, toYmd) {
+  function utc(ymd) { var p = ymd.split('-').map(Number); return Date.UTC(p[0], p[1] - 1, p[2]); }
+  return Math.round((utc(toYmd) - utc(fromYmd)) / 86400000);
+}
+
+function appendNote(existing, note) {
+  var current = String(existing == null ? '' : existing).trim();
+  return current ? current + '\n' + note : note;
+}
+
+/**
+ * Turns an Orders row (ORDER_HEADERS order) into an order object for emails.
+ * Product names come from `products`; the sku is used if a product was removed.
+ */
+function rowToOrder(row, products) {
+  var items = [];
+  try {
+    items = JSON.parse(String(row[ORDER_COL.itemsJson - 1] || '[]'));
+  } catch (err) {
+    items = [];
+  }
+  if (!Array.isArray(items)) items = [];
+  var lines = items.map(function (it) {
+    var product = products && Object.prototype.hasOwnProperty.call(products, it.sku) ? products[it.sku] : null;
+    var qty = Number(it.qty) || 0;
+    var price = Number(it.price) || 0;
+    return { sku: it.sku, name: product ? product.name : String(it.sku), size: it.size, qty: qty, price: price,
+      lineTotal: toCents(price) * qty / 100 };
+  });
+  var total = Number(row[ORDER_COL.total - 1]);
+  return {
+    orderId: String(row[ORDER_COL.id - 1] || '').trim(),
+    round: String(row[ORDER_COL.round - 1] || '').trim(),
+    name: String(row[ORDER_COL.name - 1] || '').trim(),
+    email: String(row[ORDER_COL.email - 1] || '').trim(),
+    phone: String(row[ORDER_COL.phone - 1] || '').trim(),
+    payMethod: String(row[ORDER_COL.payMethod - 1] || '').trim(),
+    status: String(row[ORDER_COL.status - 1] || '').trim(),
+    notes: String(row[ORDER_COL.notes - 1] == null ? '' : row[ORDER_COL.notes - 1]),
+    lines: lines,
+    total: isFinite(total) ? total : calcTotal(lines)
+  };
+}
+
+/**
+ * Orders that should get a payment reminder today: Unpaid, in the current
+ * round, not reminded yet, placed before today, and today is within
+ * REMINDER_DAYS_BEFORE_CLOSE days of the close date (so a missed daily run is
+ * caught up the next day). `rows` are Orders data rows; `orderYmds[i]` is the
+ * Sydney date row i was placed. Returns [{ index, order }] with 0-based indexes.
+ */
+function planReminders(rows, orderYmds, products, config, todayYmd) {
+  if (!config || !config.round || !isValidYmd(config.closes)) return [];
+  var daysLeft = daysBetween(todayYmd, config.closes);
+  if (daysLeft < 0 || daysLeft > REMINDER_DAYS_BEFORE_CLOSE) return [];
+  var plan = [];
+  rows.forEach(function (row, i) {
+    var order = rowToOrder(row, products);
+    if (!order.orderId || order.round !== config.round || order.status !== 'Unpaid') return;
+    if (order.notes.indexOf(REMINDER_MARKER) !== -1) return;
+    if (orderYmds[i] && orderYmds[i] >= todayYmd) return;
+    if (!EMAIL_RE.test(order.email)) return;
+    plan.push({ index: i, order: order });
+  });
+  return plan;
+}
+
+/** Unpaid orders of the current round to cancel; only once the close date has passed. */
+function planCancellations(rows, products, config, todayYmd) {
+  if (!config || !config.round || !isValidYmd(config.closes)) return [];
+  if (todayYmd <= config.closes) return [];
+  var plan = [];
+  rows.forEach(function (row, i) {
+    var order = rowToOrder(row, products);
+    if (!order.orderId || order.round !== config.round || order.status !== 'Unpaid') return;
+    plan.push({ index: i, order: order });
+  });
+  return plan;
+}
+
+/** Payment reminder email. Returns { subject, text, html }. */
+function renderReminderEmail(order, config) {
+  var payBy = formatLongDate(config.closes);
+  var pay = paymentInstructions_(order, order.orderId, config);
+  var rule = unpaidRule_(config);
+  var intro = 'Hi ' + order.name + ', we haven\u2019t received payment for your merch pre-order ' + order.orderId +
+    ' yet. Pre-orders' + (config.round ? ' for ' + config.round : '') + ' close on ' + payBy + '.';
+  var already = 'Already paid? Thanks! Bank transfers can take a day or two to show up, so you can ignore this email.';
+  var text = [
+    intro,
+    '',
+    'YOUR ORDER',
+    formatItemsText(order.lines),
+    'Order total: ' + formatMoney(order.total),
+    '',
+    pay.heading.toUpperCase()
+  ].concat(pay.textLines).concat(['', rule, '', already, '', CLUB_NAME]).join('\n');
+  var html = htmlWrap_('Reminder: pay for order ' + order.orderId,
+    htmlParagraph_(intro) +
+    htmlSection_('Your order', htmlItemsTable_(order.lines, order.total)) +
+    htmlSection_(pay.heading, pay.html) +
+    '<p style="margin:16px 0;padding:12px 14px;border-left:3px solid ' + EMAIL_STYLE.blue + ';background:#ffffff;">' +
+    '<strong>' + escapeHtml(rule) + '</strong></p>' +
+    htmlParagraph_(already));
+  return {
+    subject: 'Reminder: pay for SHR merch order ' + order.orderId + ' by ' + payBy,
+    text: text,
+    html: html
+  };
+}
+
+/** Notice sent when an unpaid order is cancelled after the close date. */
+function renderCancellationEmail(order, config) {
+  var body = 'Hi ' + order.name + ', we didn\u2019t receive payment for your merch pre-order ' + order.orderId +
+    ' (' + formatMoney(order.total) + ') by ' + formatLongDate(config.closes) +
+    ', so it has been cancelled and won\u2019t be included in the supplier order.';
+  var help = config.clubEmail
+    ? 'If you think you paid, reply to this email or write to ' + config.clubEmail + ' and we\u2019ll sort it out.'
+    : 'If you think you paid, reply to this email and we\u2019ll sort it out.';
+  var text = [body, '', 'CANCELLED ORDER', formatItemsText(order.lines), '', help, '', CLUB_NAME].join('\n');
+  var html = htmlWrap_('Order ' + order.orderId + ' cancelled',
+    htmlParagraph_(body) +
+    htmlSection_('Cancelled order', htmlItemsTable_(order.lines, order.total)) +
+    htmlParagraph_(help));
+  return { subject: 'Your SHR merch order ' + order.orderId + ' has been cancelled', text: text, html: html };
+}
+
+function escapeRe2(s) {
+  return String(s).replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
+}
+
+/**
+ * Sheets formula for the paid quantity of one sku+size in the round named in
+ * `roundCell`. It reads the canonical Items JSON written by formatItemsJson
+ * ("sku":"x","size":"y","qty":N); lines are merged per sku+size, so each order
+ * matches at most once.
+ */
+function paidQtyFormula(sku, size, roundCell) {
+  var pattern = escapeRe2('"sku":' + JSON.stringify(String(sku)) + ',"size":' + JSON.stringify(String(size)) + ',"qty":') + '(\\d+)';
+  var orders = SHEET_ORDERS + '!';
+  return '=SUMPRODUCT((' + orders + '$C$2:$C=' + roundCell + ')' +
+    '*ISNUMBER(MATCH(' + orders + '$K$2:$K,{"' + PAID_STATUSES.join('","') + '"},0))' +
+    '*IFERROR(VALUE(REGEXEXTRACT(' + orders + '$H$2:$H,"' + pattern.replace(/"/g, '""') + '")),0))';
+}
+
+/** Rows for the Summary tab: one [sku, size, name, formula] per product size. */
+function buildSummaryRows(products, roundCell) {
+  var rows = [];
+  Object.keys(products).forEach(function (sku) {
+    var p = products[sku];
+    p.sizes.forEach(function (size) {
+      rows.push([p.sku, size, p.name, paidQtyFormula(p.sku, size, roundCell)]);
+    });
+  });
+  return rows;
+}
+// ---------------------------------------------------------------------------
 // Web app entry points
 // ---------------------------------------------------------------------------
 
@@ -652,6 +819,158 @@ function sendOrderEmails_(ss, order, orderId, row, config) {
 }
 
 // ---------------------------------------------------------------------------
+// Round automation (daily triggers; see README.md)
+// ---------------------------------------------------------------------------
+
+function readOrderRows_(ss) {
+  var sheet = ss.getSheetByName(SHEET_ORDERS);
+  if (!sheet) throw new Error('Missing ' + SHEET_ORDERS + ' tab. Run setup().');
+  var last = sheet.getLastRow();
+  var rows = last >= 2 ? sheet.getRange(2, 1, last - 1, ORDER_HEADERS.length).getValues() : [];
+  var tz = ss.getSpreadsheetTimeZone();
+  var ymds = rows.map(function (r) {
+    var ts = r[ORDER_COL.timestamp - 1];
+    return Object.prototype.toString.call(ts) === '[object Date]' && !isNaN(ts) ? Utilities.formatDate(ts, tz, 'yyyy-MM-dd') : '';
+  });
+  return { sheet: sheet, rows: rows, ymds: ymds };
+}
+
+function mailQuotaLeft_() {
+  return MailApp.getRemainingDailyQuota();
+}
+
+/**
+ * Daily trigger. From REMINDER_DAYS_BEFORE_CLOSE days before the close date
+ * until the close date, emails each Unpaid order of the current round one
+ * payment reminder and records it in Notes so it is never sent twice.
+ */
+function sendReminders() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var config = readConfig_(ss);
+  var data = readOrderRows_(ss);
+  var plan = planReminders(data.rows, data.ymds, readProducts_(ss), config, todayYmd_());
+  var sent = 0;
+  for (var i = 0; i < plan.length; i++) {
+    if (mailQuotaLeft_() < 1) {
+      console.warn('Mail quota used up; ' + (plan.length - i) + ' reminders left for the next run.');
+      break;
+    }
+    var item = plan[i];
+    var mail = renderReminderEmail(item.order, config);
+    try {
+      var message = { to: item.order.email, subject: mail.subject, body: mail.text, htmlBody: mail.html, name: CLUB_NAME };
+      if (config.clubEmail) message.replyTo = config.clubEmail;
+      MailApp.sendEmail(message);
+    } catch (err) {
+      console.error(item.order.orderId + ': reminder failed: ' + err);
+      continue;
+    }
+    data.sheet.getRange(item.index + 2, ORDER_COL.notes)
+      .setValue(appendNote(item.order.notes, REMINDER_MARKER + ' ' + todayYmd_()));
+    sent++;
+  }
+  console.log('sendReminders: ' + sent + ' of ' + plan.length + ' reminders sent.');
+  return sent;
+}
+
+/**
+ * Daily trigger. After the close date, sets every Unpaid order of the current
+ * round to Cancelled, notes it, emails the member a short notice, and sends
+ * the club one summary. Orders already changed are skipped, so reruns are safe.
+ */
+function closeRound() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var config = readConfig_(ss);
+  var data = readOrderRows_(ss);
+  var plan = planCancellations(data.rows, readProducts_(ss), config, todayYmd_());
+  var cancelled = [];
+  for (var i = 0; i < plan.length; i++) {
+    // Keep one email in reserve for the club summary; the rest wait for the next run.
+    if (mailQuotaLeft_() < 2) {
+      console.warn('Mail quota used up; ' + (plan.length - i) + ' orders left Unpaid for the next run.');
+      break;
+    }
+    var item = plan[i];
+    var row = item.index + 2;
+    var note = appendNote(item.order.notes, CANCEL_MARKER + ' ' + todayYmd_());
+    data.sheet.getRange(row, ORDER_COL.status).setValue('Cancelled');
+    if (EMAIL_RE.test(item.order.email)) {
+      var mail = renderCancellationEmail(item.order, config);
+      try {
+        var message = { to: item.order.email, subject: mail.subject, body: mail.text, htmlBody: mail.html, name: CLUB_NAME };
+        if (config.clubEmail) message.replyTo = config.clubEmail;
+        MailApp.sendEmail(message);
+      } catch (err) {
+        note = appendNote(note, 'Cancellation email failed: ' + err);
+      }
+    }
+    data.sheet.getRange(row, ORDER_COL.notes).setValue(note);
+    cancelled.push(item.order);
+  }
+  if (cancelled.length && config.clubEmail) {
+    var lines = cancelled.map(function (o) { return o.orderId + '  ' + o.name + '  ' + formatMoney(o.total); });
+    try {
+      MailApp.sendEmail({
+        to: config.clubEmail,
+        subject: '[SHR merch] ' + config.round + ' closed: ' + cancelled.length + ' unpaid orders cancelled',
+        body: 'These unpaid orders were cancelled after the ' + formatLongDate(config.closes) + ' close date:\n\n' +
+          lines.join('\n') + '\n\nThe Summary tab shows the paid quantities to order from the supplier.',
+        name: CLUB_NAME
+      });
+    } catch (err) {
+      console.error('Club close summary failed: ' + err);
+    }
+  }
+  console.log('closeRound: ' + cancelled.length + ' of ' + plan.length + ' unpaid orders cancelled.');
+  return cancelled.length;
+}
+
+var TRIGGER_HOURS = { sendReminders: 9, closeRound: 1 };
+
+/**
+ * Run once from the editor (and again any time): removes existing triggers for
+ * sendReminders and closeRound, then creates one daily trigger for each.
+ */
+function installTriggers() {
+  ScriptApp.getProjectTriggers().forEach(function (trigger) {
+    if (Object.prototype.hasOwnProperty.call(TRIGGER_HOURS, trigger.getHandlerFunction())) {
+      ScriptApp.deleteTrigger(trigger);
+    }
+  });
+  Object.keys(TRIGGER_HOURS).forEach(function (handler) {
+    ScriptApp.newTrigger(handler).timeBased().everyDays(1).atHour(TRIGGER_HOURS[handler]).inTimezone(TIMEZONE).create();
+  });
+  console.log('Daily triggers installed: sendReminders around 9am, closeRound around 1am (Sydney time).');
+}
+
+/**
+ * Rebuilds the Summary tab from the Products tab. Quantities are live formulas
+ * that follow the round named in Config, so this only needs rerunning when
+ * products or sizes change (setup() also calls it).
+ */
+function refreshSummary() {
+  refreshSummary_(SpreadsheetApp.getActiveSpreadsheet());
+}
+
+function refreshSummary_(ss) {
+  var sheet = ensureSheet_(ss, SHEET_SUMMARY, SUMMARY_HEADERS);
+  var maxRows = sheet.getMaxRows();
+  if (maxRows > 1) sheet.getRange(2, 1, maxRows - 1, SUMMARY_HEADERS.length).clearContent();
+  var configRef = SHEET_CONFIG + '!';
+  var statuses = '{"' + PAID_STATUSES.join('","') + '"}';
+  var roundCell = '$G$1';
+  sheet.getRange(1, 6, 4, 2).setValues([
+    ['Round', '=IFERROR(INDEX(' + configRef + 'B:B,MATCH("round",' + configRef + 'A:A,0)),"")'],
+    ['Paid orders', '=SUMPRODUCT((Orders!$C$2:$C=' + roundCell + ')*ISNUMBER(MATCH(Orders!$K$2:$K,' + statuses + ',0)))'],
+    ['Paid total', '=SUMPRODUCT((Orders!$C$2:$C=' + roundCell + ')*ISNUMBER(MATCH(Orders!$K$2:$K,' + statuses + ',0))*Orders!$I$2:$I)'],
+    ['Unpaid orders', '=COUNTIFS(Orders!$C$2:$C,' + roundCell + ',Orders!$K$2:$K,"Unpaid")']
+  ]);
+  sheet.getRange(1, 6, 4, 1).setFontWeight('bold');
+  sheet.getRange(3, 7).setNumberFormat('$#,##0.00');
+  var rows = buildSummaryRows(readProducts_(ss), roundCell);
+  if (rows.length) sheet.getRange(2, 1, rows.length, SUMMARY_HEADERS.length).setValues(rows);
+}
+// ---------------------------------------------------------------------------
 // One-time setup (run from the Apps Script editor)
 // ---------------------------------------------------------------------------
 
@@ -698,6 +1017,8 @@ function setup() {
   if (missing.length) {
     config.getRange(config.getLastRow() + 1, 1, missing.length, CONFIG_HEADERS.length).setValues(missing);
   }
+
+  refreshSummary_(ss);
 
   if (Session.getScriptTimeZone() !== TIMEZONE) {
     console.warn('Script time zone is ' + Session.getScriptTimeZone() + '. Set it to ' + TIMEZONE +
