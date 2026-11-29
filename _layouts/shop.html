@@ -46,24 +46,25 @@ layout: archive
           {% endif %}
           <div class="shr-product__body">
             <div class="shr-product__head">
-              <h2 class="shr-product__title">{{ product.title }}</h2>
+              <h2 class="shr-product__title" id="title-{{ product.sku }}">{{ product.title }}</h2>
               <p class="shr-product__price">${{ product.price }}</p>
             </div>
             <div class="shr-product__desc">{{ product.content | markdownify }}</div>
             {% if shop_open %}
               <div class="shr-product__options">
                 <div class="shr-field">
-                  <label for="size-{{ product.sku }}">Size</label>
+                  <label for="size-{{ product.sku }}">Size<span class="visually-hidden"> for {{ product.title }}</span></label>
                   <select id="size-{{ product.sku }}" data-shop-size>
                     {% for size in product.sizes %}<option>{{ size }}</option>{% endfor %}
                   </select>
                 </div>
                 <div class="shr-field shr-field--qty">
-                  <label for="qty-{{ product.sku }}">Quantity</label>
+                  <label for="qty-{{ product.sku }}">Quantity<span class="visually-hidden"> for {{ product.title }}</span></label>
                   <input id="qty-{{ product.sku }}" type="number" min="1" max="10" value="1" inputmode="numeric" data-shop-qty>
                 </div>
               </div>
-              <button type="button" class="shr-button" data-shop-add>Add to cart</button>
+              {%- comment -%} aria-labelledby rather than hidden text in the button: shop.js swaps the button text for "Added" feedback, which would drop child spans. {%- endcomment %}
+              <button type="button" class="shr-button" id="add-{{ product.sku }}" aria-labelledby="add-{{ product.sku }} title-{{ product.sku }}" data-shop-add>Add to cart</button>
             {% else %}
               <p class="shr-product__sizes">Sizes: {{ product.sizes | join: ", " }}</p>
             {% endif %}
@@ -86,19 +87,19 @@ layout: archive
 
           <div class="shr-field">
             <label for="shop-name">Name</label>
-            <input id="shop-name" name="name" type="text" autocomplete="name" required>
+            <input id="shop-name" name="name" type="text" autocomplete="name" maxlength="100" required>
             <p class="shr-field-error" id="shop-name-error"></p>
           </div>
 
           <div class="shr-field">
             <label for="shop-email">Email</label>
-            <input id="shop-email" name="email" type="email" autocomplete="email" required>
+            <input id="shop-email" name="email" type="email" autocomplete="email" maxlength="254" required>
             <p class="shr-field-error" id="shop-email-error"></p>
           </div>
 
           <div class="shr-field">
             <label for="shop-phone">Phone</label>
-            <input id="shop-phone" name="phone" type="tel" autocomplete="tel" required>
+            <input id="shop-phone" name="phone" type="tel" autocomplete="tel" maxlength="30" required>
             <p class="shr-field-error" id="shop-phone-error"></p>
           </div>
 
